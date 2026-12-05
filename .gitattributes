@@ -1,0 +1,2 @@
+src/*.bas text eol=lf
+dist/ export-ignore
