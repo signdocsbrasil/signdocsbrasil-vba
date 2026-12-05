@@ -1,4 +1,4 @@
-Attribute VB_Name = "SignDocs"
+Attribute VB_Name = "SignDocsBrasil"
 '==============================================================================
 ' SignDocs Brasil - cliente VBA da API (núcleo)
 '
@@ -7,9 +7,9 @@ Attribute VB_Name = "SignDocs"
 ' Ferramentas > Referências: tudo é criado com CreateObject.
 '
 ' Este módulo não depende do Excel. As macros da planilha ficam em
-' SignDocsPlanilha.bas.
+' SignDocsBrasilPlanilha.bas.
 '
-' Licença MIT - https://github.com/signdocsbrasil/signdocs-vba
+' Licença MIT - https://github.com/signdocsbrasil/signdocsbrasil-vba
 '==============================================================================
 Option Explicit
 Option Private Module
@@ -130,7 +130,7 @@ Public Function CriarSessao(ByVal nome As String, ByVal email As String, ByVal d
             ",""document"":{""content"":""" & ArquivoBase64(caminhoArquivo) & """,""filename"":" & JsonStr(nomeArquivo) & "}" & _
             ",""locale"":""pt-BR""" & _
             ",""expiresInMinutes"":" & CStr(ExpiraMinutos()) & _
-            ",""metadata"":{""origem"":""signdocs-vba""" & IIf(Len(referencia) > 0, ",""referencia"":" & JsonStr(referencia), "") & "}" & _
+            ",""metadata"":{""origem"":""signdocsbrasil-vba""" & IIf(Len(referencia) > 0, ",""referencia"":" & JsonStr(referencia), "") & "}" & _
             "}"
 
     Set CriarSessao = Chamar("POST", "/v1/signing-sessions", corpo, chaveIdempotencia, True)
@@ -178,7 +178,7 @@ Public Sub BaixarParaArquivo(ByVal url As String, ByVal destino As String)
         If ok Then Exit For
         If tentativa < MAX_TENTATIVAS Then Pausa 2 ^ tentativa
     Next
-    If Not ok Then Err.Raise ERR_REDE, "SignDocs", "Falha ao baixar o arquivo: " & msg
+    If Not ok Then Err.Raise ERR_REDE, "SignDocsBrasil", "Falha ao baixar o arquivo: " & msg
 
     Set st = CreateObject("ADODB.Stream")
     st.Type = 1
@@ -205,7 +205,7 @@ Public Function TokenAcesso() As String
     clientId = ConfigLer("ClientId")
     clientSecret = ConfigLer("ClientSecret")
     If Len(clientId) = 0 Or Len(clientSecret) = 0 Then
-        Err.Raise ERR_CONFIG, "SignDocs", "Credencial da API não configurada. Rode a macro SignDocs_Configurar."
+        Err.Raise ERR_CONFIG, "SignDocsBrasil", "Credencial da API não configurada. Rode a macro SignDocsBrasil_Configurar."
     End If
 
     chave = UrlBase() & "|" & clientId
@@ -226,13 +226,13 @@ Public Function TokenAcesso() As String
         If tentativa < MAX_TENTATIVAS Then Pausa TempoEspera(tentativa, retryAfter)
     Next
 
-    If Len(erroRede) > 0 Then Err.Raise ERR_REDE, "SignDocs", "Falha de rede ao autenticar: " & erroRede
+    If Len(erroRede) > 0 Then Err.Raise ERR_REDE, "SignDocsBrasil", "Falha de rede ao autenticar: " & erroRede
     If status <> 200 Then
         If status = 400 Or status = 401 Then
-            Err.Raise ERR_HTTP_BASE + status, "SignDocs", "Credencial recusada pela API (" & Ambiente() & "): " & _
-                MensagemErro(status, txt) & ". Confira client_id, client_secret e o ambiente em SignDocs_Configurar."
+            Err.Raise ERR_HTTP_BASE + status, "SignDocsBrasil", "Credencial recusada pela API (" & Ambiente() & "): " & _
+                MensagemErro(status, txt) & ". Confira client_id, client_secret e o ambiente em SignDocsBrasil_Configurar."
         End If
-        Err.Raise ERR_HTTP_BASE + status, "SignDocs", "Falha ao autenticar: " & MensagemErro(status, txt)
+        Err.Raise ERR_HTTP_BASE + status, "SignDocsBrasil", "Falha ao autenticar: " & MensagemErro(status, txt)
     End If
 
     Set d = JsonParse(txt)
@@ -285,8 +285,8 @@ Private Function Chamar(ByVal metodo As String, ByVal caminho As String, ByVal c
         If Not (status = 401) Then Pausa TempoEspera(tentativa, retryAfter)
     Loop
 
-    If Len(erroRede) > 0 Then Err.Raise ERR_REDE, "SignDocs", "Falha de rede: " & erroRede
-    Err.Raise ERR_HTTP_BASE + status, "SignDocs", MensagemErro(status, txt)
+    If Len(erroRede) > 0 Then Err.Raise ERR_REDE, "SignDocsBrasil", "Falha de rede: " & erroRede
+    Err.Raise ERR_HTTP_BASE + status, "SignDocsBrasil", MensagemErro(status, txt)
 End Function
 
 ' Status HTTP de um erro levantado por este módulo (0 se não for erro HTTP).
@@ -383,7 +383,7 @@ End Function
 '------------------------------------------------------------------------------
 Public Sub ExigirWindows()
 #If Mac Then
-    Err.Raise ERR_CONFIG, "SignDocs", "O módulo SignDocs para VBA funciona apenas no Office para Windows."
+    Err.Raise ERR_CONFIG, "SignDocsBrasil", "O módulo SignDocs Brasil para VBA funciona apenas no Office para Windows."
 #End If
 End Sub
 
@@ -400,7 +400,7 @@ End Sub
 ' UUID v4 aleatório (CoCreateGuid), em minúsculas.
 Public Function NovoUuid() As String
     Dim g As GUID_T, i As Long, s As String
-    If CoCreateGuid(g) <> 0 Then Err.Raise ERR_CONFIG, "SignDocs", "Não foi possível gerar um UUID."
+    If CoCreateGuid(g) <> 0 Then Err.Raise ERR_CONFIG, "SignDocsBrasil", "Não foi possível gerar um UUID."
     s = Right$("00000000" & Hex$(g.Data1), 8) & "-" & _
         Right$("0000" & Hex$(g.Data2), 4) & "-" & _
         Right$("0000" & Hex$(g.Data3), 4) & "-"
@@ -425,10 +425,10 @@ End Function
 Public Function ArquivoBase64(ByVal caminho As String) As String
     Dim st As Object, xml As Object, el As Object, tamanho As Long
 
-    If Len(Dir$(caminho)) = 0 Then Err.Raise ERR_ARQUIVO, "SignDocs", "Arquivo não encontrado: " & caminho
+    If Len(Dir$(caminho)) = 0 Then Err.Raise ERR_ARQUIVO, "SignDocsBrasil", "Arquivo não encontrado: " & caminho
     tamanho = FileLen(caminho)
-    If tamanho = 0 Then Err.Raise ERR_ARQUIVO, "SignDocs", "Arquivo vazio: " & caminho
-    If tamanho > TAMANHO_MAX_DOC Then Err.Raise ERR_ARQUIVO, "SignDocs", "Arquivo maior que 10 MB: " & caminho
+    If tamanho = 0 Then Err.Raise ERR_ARQUIVO, "SignDocsBrasil", "Arquivo vazio: " & caminho
+    If tamanho > TAMANHO_MAX_DOC Then Err.Raise ERR_ARQUIVO, "SignDocsBrasil", "Arquivo maior que 10 MB: " & caminho
 
     Set st = CreateObject("ADODB.Stream")
     st.Type = 1
@@ -702,5 +702,5 @@ Private Sub PularEspacos()
 End Sub
 
 Private Sub ErroJson()
-    Err.Raise ERR_JSON, "SignDocs", "Resposta inesperada da API (JSON inválido perto da posição " & jPos & ")."
+    Err.Raise ERR_JSON, "SignDocsBrasil", "Resposta inesperada da API (JSON inválido perto da posição " & jPos & ")."
 End Sub

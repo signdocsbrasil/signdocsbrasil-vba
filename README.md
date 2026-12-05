@@ -1,4 +1,4 @@
-# signdocs-vba
+# signdocsbrasil-vba
 
 Módulo VBA oficial da SignDocs Brasil: envie documentos para assinatura **em lote a partir do Excel**
 (uma linha por signatário) e receba de volta o status e os PDFs assinados. O núcleo também funciona
@@ -12,15 +12,15 @@ Tutorial completo: https://www.signdocs.com.br/integracao-excel-vba-assinatura.h
 
 | Arquivo | O que é |
 |---|---|
-| `SignDocs.bas` | Núcleo: autenticação OAuth2, HTTP com novas tentativas, JSON, base64, sessões de assinatura. Sem dependência do Excel. |
-| `SignDocsPlanilha.bas` | Macros prontas para o Excel: `SignDocs_Configurar`, `SignDocs_CriarPlanilha`, `SignDocs_Enviar`, `SignDocs_Atualizar`, `SignDocs_Reenviar`, `SignDocs_Cancelar`. |
+| `SignDocsBrasil.bas` | Núcleo: autenticação OAuth2, HTTP com novas tentativas, JSON, base64, sessões de assinatura. Sem dependência do Excel. |
+| `SignDocsBrasilPlanilha.bas` | Macros prontas para o Excel: `SignDocsBrasil_Configurar`, `SignDocsBrasil_CriarPlanilha`, `SignDocsBrasil_Enviar`, `SignDocsBrasil_Atualizar`, `SignDocsBrasil_Reenviar`, `SignDocsBrasil_Cancelar`. |
 
 ## Instalação
 
-1. Baixe o ZIP da [última versão](https://github.com/signdocsbrasil/signdocs-vba/releases/latest).
+1. Baixe o ZIP da [última versão](https://github.com/signdocsbrasil/signdocsbrasil-vba/releases/latest).
 2. No Excel, `Alt+F11` → **Arquivo › Importar arquivo…** para cada `.bas`.
 3. Salve como `.xlsm` (ou importe na PERSONAL.XLSB para usar em qualquer planilha).
-4. `Alt+F8` → `SignDocs_Configurar`, depois `SignDocs_CriarPlanilha`.
+4. `Alt+F8` → `SignDocsBrasil_Configurar`, depois `SignDocsBrasil_CriarPlanilha`.
 
 Requisitos: Office para Windows (2016 ou mais novo, 32 ou 64 bits). Nenhuma referência precisa ser
 marcada em Ferramentas › Referências. Não funciona no Mac.
@@ -29,13 +29,13 @@ marcada em Ferramentas › Referências. Não funciona no Mac.
 
 ```vb
 Dim resp As Object
-Set resp = SignDocs.CriarSessao("Maria Souza", "maria@exemplo.com.br", "12345678909", _
-                                "CLICK_PLUS_OTP", "C:\Contratos\maria.pdf", SignDocs.NovoUuid())
-Debug.Print SignDocs.Campo(resp, "sessionId")
-Debug.Print SignDocs.Campo(SignDocs.StatusSessao(SignDocs.Campo(resp, "sessionId")), "status")
+Set resp = SignDocsBrasil.CriarSessao("Maria Souza", "maria@exemplo.com.br", "12345678909", _
+                                "CLICK_PLUS_OTP", "C:\Contratos\maria.pdf", SignDocsBrasil.NovoUuid())
+Debug.Print SignDocsBrasil.Campo(resp, "sessionId")
+Debug.Print SignDocsBrasil.Campo(SignDocsBrasil.StatusSessao(SignDocsBrasil.Campo(resp, "sessionId")), "status")
 ```
 
-Erros da API viram erros do VBA; `SignDocs.StatusDoErro(Err.Number)` devolve o status HTTP.
+Erros da API viram erros do VBA; `SignDocsBrasil.StatusDoErro(Err.Number)` devolve o status HTTP.
 
 ## Decisões de segurança
 

@@ -8,6 +8,6 @@ for f in src/*.bas; do
   out="dist/$(basename "$f")"
   iconv -f UTF-8 -t WINDOWS-1252 "$f" | sed 's/$/\r/' > "$out"
 done
-version=$(grep -oP 'SIGNDOCS_VBA_VERSION As String = "\K[^"]+' src/SignDocs.bas)
-(cd dist && zip -q "signdocs-vba-$version.zip" *.bas && sha256sum *.bas *.zip > SHA256SUMS)
+version=$(grep -oP 'SIGNDOCS_VBA_VERSION As String = "\K[^"]+' src/SignDocsBrasil.bas)
+(cd dist && zip -q "signdocsbrasil-vba-$version.zip" *.bas && sha256sum *.bas *.zip > SHA256SUMS)
 echo "dist/ pronto (versão $version)"
