@@ -17,6 +17,7 @@ Attribute VB_Name = "SignDocsBrasilPlanilha"
 '   SignDocsBrasil_Reenviar        linhas selecionadas: reenvia o convite, ou
 '                                  cria de novo o que expirou
 '   SignDocsBrasil_Cancelar        linhas selecionadas: cancela
+'   SignDocsBrasil_EsquecerCredencial  apaga client_id e client_secret deste usuário
 '
 ' Requer o módulo SignDocsBrasil.bas. Licença MIT.
 '==============================================================================
@@ -60,7 +61,10 @@ Public Sub SignDocsBrasil_Configurar()
     Dim v As String
 
     MsgBox "Você vai informar a credencial da API (client_id e client_secret), o ambiente, o remetente e os prazos." & vbCrLf & vbCrLf & _
-           "Os dados ficam no registro do Windows deste usuário, não dentro da planilha." & vbCrLf & _
+           "Os dados ficam no registro do Windows deste usuário, não dentro da planilha. O client_secret é " & _
+           "gravado cifrado pelo Windows: só você, neste computador, consegue lê-lo." & vbCrLf & vbCrLf & _
+           "Use uma credencial só para este módulo, com os escopos transactions:read e transactions:write, " & _
+           "e revogue-a se o computador for compartilhado, trocar de usuário ou for perdido." & vbCrLf & vbCrLf & _
            "Atenção: a caixa de texto mostra o client_secret enquanto você digita.", vbInformation, "SignDocs Brasil"
 
     v = InputBox("Ambiente: HML (testes) ou PROD (produção)", "SignDocs Brasil", SignDocsBrasil.Ambiente())
@@ -110,6 +114,15 @@ Public Sub SignDocsBrasil_Configurar()
 Falha:
     Application.Cursor = xlDefault
     MsgBox "Configuração salva, mas o teste falhou:" & vbCrLf & vbCrLf & Err.Description, vbExclamation, "SignDocs Brasil"
+End Sub
+
+Public Sub SignDocsBrasil_EsquecerCredencial()
+    If MsgBox("Apagar o client_id e o client_secret gravados para este usuário do Windows?" & vbCrLf & vbCrLf & _
+              "Faça isso em computador compartilhado, ao trocar de usuário ou depois de revogar a credencial no painel. " & _
+              "Apagar aqui não revoga a credencial na SignDocs: se ela pode ter vazado, revogue-a também no painel.", _
+              vbQuestion + vbYesNo, "SignDocs Brasil") <> vbYes Then Exit Sub
+    SignDocsBrasil.EsquecerCredencial
+    MsgBox "Credencial apagada deste computador.", vbInformation, "SignDocs Brasil"
 End Sub
 
 Public Sub SignDocsBrasil_CriarPlanilha()
@@ -189,8 +202,16 @@ Public Sub SignDocsBrasil_Enviar()
     If Not PreparadoParaEnviar() Then Exit Sub
 
     ultima = UltimaLinha(ws)
-    If MsgBox("Enviar para assinatura as linhas novas de """ & NOME_ABA & """ em " & SignDocsBrasil.Ambiente() & "?", _
-              vbQuestion + vbOKCancel, "SignDocs Brasil") <> vbOK Then Exit Sub
+    If SignDocsBrasil.Ambiente() = "HML" Then
+        If MsgBox("AMBIENTE DE TESTES (HML) — SEM VALIDADE JURÍDICA" & vbCrLf & vbCrLf & _
+                  "Os convites são enviados de verdade, mas documentos assinados em HML não produzem efeitos. " & _
+                  "Use só e-mails seus ou da sua equipe, e documentos de teste, sem dados reais de terceiros." & vbCrLf & vbCrLf & _
+                  "Enviar as linhas novas de """ & NOME_ABA & """ em HML?", _
+                  vbExclamation + vbOKCancel + vbDefaultButton2, "SignDocs Brasil — TESTES") <> vbOK Then Exit Sub
+    ElseIf MsgBox("Enviar para assinatura as linhas novas de """ & NOME_ABA & """ em PRODUÇÃO?", _
+              vbQuestion + vbOKCancel, "SignDocs Brasil") <> vbOK Then
+        Exit Sub
+    End If
 
     Application.Cursor = xlWait
 
@@ -855,7 +876,7 @@ Private Function AbaSignDocs() As Worksheet
 End Function
 
 Private Function PreparadoParaEnviar() As Boolean
-    If Len(SignDocsBrasil.ConfigLer("ClientId")) = 0 Or Len(SignDocsBrasil.ConfigLer("ClientSecret")) = 0 Then
+    If Not SignDocsBrasil.CredencialConfigurada() Then
         MsgBox "Configure a credencial da API primeiro (macro SignDocsBrasil_Configurar).", vbExclamation, "SignDocs Brasil"
     ElseIf Len(SignDocsBrasil.ConfigLer("RemetenteEmail")) = 0 Then
         MsgBox "Configure seu e-mail de remetente (macro SignDocsBrasil_Configurar). Sem ele a SignDocs não envia o convite ao signatário.", _

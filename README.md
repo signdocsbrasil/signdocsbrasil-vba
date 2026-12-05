@@ -13,11 +13,14 @@ Tutorial completo: https://www.signdocs.com.br/integracao-excel-vba-assinatura.h
 | Arquivo | O que é |
 |---|---|
 | `SignDocsBrasil.bas` | Núcleo: autenticação OAuth2, HTTP com novas tentativas, JSON, base64, sessões de assinatura. Sem dependência do Excel. |
-| `SignDocsBrasilPlanilha.bas` | Macros prontas para o Excel: `SignDocsBrasil_Configurar`, `SignDocsBrasil_CriarPlanilha`, `SignDocsBrasil_Enviar`, `SignDocsBrasil_Atualizar`, `SignDocsBrasil_Reenviar`, `SignDocsBrasil_Cancelar`. |
+| `SignDocsBrasilPlanilha.bas` | Macros prontas para o Excel: `SignDocsBrasil_Configurar`, `SignDocsBrasil_CriarPlanilha`, `SignDocsBrasil_Enviar`, `SignDocsBrasil_Atualizar`, `SignDocsBrasil_Reenviar`, `SignDocsBrasil_Cancelar`, `SignDocsBrasil_EsquecerCredencial`. |
 
 ## Instalação
 
-1. Baixe o ZIP da [última versão](https://github.com/signdocsbrasil/signdocsbrasil-vba/releases/latest).
+1. Baixe o ZIP da [última versão](https://github.com/signdocsbrasil/signdocsbrasil-vba/releases/latest),
+   sempre deste repositório oficial. Confira os arquivos com o `SHA256SUMS` publicado na versão
+   (no PowerShell: `Get-FileHash .\SignDocsBrasil.bas -Algorithm SHA256`). Não use cópias recebidas
+   por e-mail ou de outros sites: o módulo guarda e usa a sua credencial da API.
 2. No Excel, `Alt+F11` → **Arquivo › Importar arquivo…** para cada `.bas`.
 3. Salve como `.xlsm` (ou importe na PERSONAL.XLSB para usar em qualquer planilha).
 4. `Alt+F8` → `SignDocsBrasil_Configurar`, depois `SignDocsBrasil_CriarPlanilha`.
@@ -53,11 +56,35 @@ Envelopes: `CriarEnvelope`, `AdicionarSignatarioEnvelope`, `ConsultarEnvelope`, 
 
 Erros da API viram erros do VBA; `SignDocsBrasil.StatusDoErro(Err.Number)` devolve o status HTTP.
 
+## Ambiente de testes (HML)
+
+Em HML os convites são enviados de verdade, mas documentos assinados em HML **não produzem efeitos
+jurídicos** e saem marcados como "AMBIENTE DE TESTES — SEM VALIDADE JURÍDICA". Use só e-mails seus ou
+da sua equipe e documentos de teste, sem dados reais de terceiros. A macro `SignDocsBrasil_Enviar`
+pede confirmação explícita em HML.
+
 ## Decisões de segurança
 
 - A credencial fica no registro do Windows do usuário (`HKCU\Software\VB and VBA Program Settings\SignDocsBrasil`), nunca na planilha.
+  O `client_secret` é gravado **cifrado pela DPAPI do Windows** (`CryptProtectData`, escopo do usuário): só o mesmo usuário,
+  no mesmo computador, consegue decifrá-lo. Versões até a 0.2.0 gravavam em texto; o valor antigo é cifrado e apagado na primeira leitura.
+- A DPAPI protege contra cópia do registro e contra outros usuários do Windows, não contra programas rodando com o seu próprio login.
+  Por isso: crie uma credencial **só para este módulo**, com os escopos `transactions:read` e `transactions:write` (os únicos que ele pede),
+  rotacione-a periodicamente e revogue-a no painel se o computador for compartilhado, trocar de usuário ou for perdido.
+  `SignDocsBrasil_EsquecerCredencial` apaga a credencial deste computador (não revoga na SignDocs).
 - O link de assinatura (`url` + `clientSecret`) nunca é gravado em célula: ele é a credencial do signatário. O convite vai por e-mail, por isso o e-mail do remetente (`owner`) é obrigatório.
 - Cada linha recebe uma chave de idempotência (`X-Idempotency-Key`) gravada antes do envio; rodar a macro de novo não duplica o convite.
+
+## Dados pessoais (LGPD)
+
+A planilha e a pasta `Assinados` ficam no seu computador, fora da custódia da SignDocs. Nesse
+tratamento local (nomes, e-mails, CPF/CNPJ e PDFs assinados), o cliente atua como controlador
+e responde pela guarda, pelo acesso e pela eliminação desses dados. A SignDocs atua como operadora
+apenas sobre os dados enviados à API. Veja a [Política de Privacidade](https://www.signdocs.com.br/politica-de-privacidade.html).
+
+O registro probatório é a trilha de evidências mantida pela SignDocs, não a planilha: as datas da
+planilha seguem o relógio do computador e servem só para controle operacional. Guarde cada arquivo
+não PDF junto com o seu `.p7s` (a assinatura sozinha não serve sem o arquivo original).
 
 ## Desenvolvimento
 
@@ -67,4 +94,9 @@ os acentos ficariam corrompidos no editor.
 
 ## Licença
 
-MIT. O nome e a marca SignDocs Brasil não estão incluídos na licença do código.
+Código sob licença MIT (veja `LICENSE`). O módulo é uma ferramenta opcional de integração; o serviço
+contratado é a API da SignDocs Brasil, regido pelos Termos de Uso e pelo contrato.
+
+**Marca:** a licença MIT cobre o código, não o nome nem a marca SignDocs Brasil. Versões modificadas
+ou redistribuídas não podem usar o nome SignDocs Brasil, o prefixo `SignDocsBrasil` nos arquivos ou
+o logotipo de forma que sugira que são oficiais.

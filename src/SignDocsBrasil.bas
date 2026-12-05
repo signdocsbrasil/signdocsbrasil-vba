@@ -14,10 +14,14 @@ Attribute VB_Name = "SignDocsBrasil"
 Option Explicit
 Option Private Module
 
-Public Const SIGNDOCS_VBA_VERSION As String = "0.2.0"
+Public Const SIGNDOCS_VBA_VERSION As String = "0.3.0"
 
 Private Const APP_REGISTRO As String = "SignDocsBrasil"
 Private Const SECAO_REGISTRO As String = "Config"
+Private Const CHAVE_SEGREDO As String = "ClientSecretDpapi"      ' client_secret cifrado (DPAPI)
+Private Const CHAVE_SEGREDO_LEGADO As String = "ClientSecret"    ' texto puro, até a 0.2.0
+Private Const DPAPI_ENTROPIA As String = "SignDocsBrasil-VBA/client_secret"
+Private Const CRYPTPROTECT_UI_FORBIDDEN As Long = 1
 Private Const URL_PROD As String = "https://api.signdocs.com.br"
 Private Const URL_HML As String = "https://api-hml.signdocs.com.br"
 Private Const ESCOPOS As String = "transactions:read transactions:write"
@@ -38,12 +42,38 @@ Private Type GUID_T
     Data4(0 To 7) As Byte
 End Type
 
+' Estrutura DATA_BLOB da DPAPI (crypt32)
+Private Type DATA_BLOB
+    cbData As Long
+#If VBA7 Then
+    pbData As LongPtr
+#Else
+    pbData As Long
+#End If
+End Type
+
 #If VBA7 Then
 Private Declare PtrSafe Function CoCreateGuid Lib "ole32" (ByRef pguid As GUID_T) As Long
 Private Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal dwMilliseconds As Long)
+Private Declare PtrSafe Function CryptProtectData Lib "crypt32" (ByRef pDataIn As DATA_BLOB, ByVal szDataDescr As LongPtr, _
+    ByRef pOptionalEntropy As DATA_BLOB, ByVal pvReserved As LongPtr, ByVal pPromptStruct As LongPtr, _
+    ByVal dwFlags As Long, ByRef pDataOut As DATA_BLOB) As Long
+Private Declare PtrSafe Function CryptUnprotectData Lib "crypt32" (ByRef pDataIn As DATA_BLOB, ByVal ppszDataDescr As LongPtr, _
+    ByRef pOptionalEntropy As DATA_BLOB, ByVal pvReserved As LongPtr, ByVal pPromptStruct As LongPtr, _
+    ByVal dwFlags As Long, ByRef pDataOut As DATA_BLOB) As Long
+Private Declare PtrSafe Function LocalFree Lib "kernel32" (ByVal hMem As LongPtr) As LongPtr
+Private Declare PtrSafe Sub CopyMemory Lib "kernel32" Alias "RtlMoveMemory" (ByRef Destination As Any, ByVal Source As LongPtr, ByVal Length As LongPtr)
 #Else
 Private Declare Function CoCreateGuid Lib "ole32" (ByRef pguid As GUID_T) As Long
 Private Declare Sub Sleep Lib "kernel32" (ByVal dwMilliseconds As Long)
+Private Declare Function CryptProtectData Lib "crypt32" (ByRef pDataIn As DATA_BLOB, ByVal szDataDescr As Long, _
+    ByRef pOptionalEntropy As DATA_BLOB, ByVal pvReserved As Long, ByVal pPromptStruct As Long, _
+    ByVal dwFlags As Long, ByRef pDataOut As DATA_BLOB) As Long
+Private Declare Function CryptUnprotectData Lib "crypt32" (ByRef pDataIn As DATA_BLOB, ByVal ppszDataDescr As Long, _
+    ByRef pOptionalEntropy As DATA_BLOB, ByVal pvReserved As Long, ByVal pPromptStruct As Long, _
+    ByVal dwFlags As Long, ByRef pDataOut As DATA_BLOB) As Long
+Private Declare Function LocalFree Lib "kernel32" (ByVal hMem As Long) As Long
+Private Declare Sub CopyMemory Lib "kernel32" Alias "RtlMoveMemory" (ByRef Destination As Any, ByVal Source As Long, ByVal Length As Long)
 #End If
 
 ' Token em memória (some quando o projeto VBA é reiniciado, o que é o desejado)
@@ -62,15 +92,152 @@ Private jLen As Long
 ' Fica no registro do Windows do usuário (HKCU\Software\VB and VBA Program
 ' Settings\SignDocsBrasil), NUNCA dentro da planilha: planilhas são copiadas,
 ' anexadas em e-mail e compartilhadas, e a credencial iria junto.
+'
+' O client_secret é gravado cifrado com a DPAPI do Windows (CryptProtectData,
+' escopo do usuário): só o mesmo usuário, no mesmo computador, consegue
+' decifrá-lo. Copiar a chave do registro para outra máquina ou outro login não
+' revela o segredo. Versões até a 0.2.0 gravavam em texto; o valor antigo é
+' cifrado e apagado na primeira leitura.
 '------------------------------------------------------------------------------
 Public Function ConfigLer(ByVal chave As String, Optional ByVal padrao As String = "") As String
-    ConfigLer = GetSetting(APP_REGISTRO, SECAO_REGISTRO, chave, padrao)
+    If chave = "ClientSecret" Then
+        ConfigLer = SegredoLer()
+    Else
+        ConfigLer = GetSetting(APP_REGISTRO, SECAO_REGISTRO, chave, padrao)
+    End If
 End Function
 
 Public Sub ConfigGravar(ByVal chave As String, ByVal valor As String)
-    SaveSetting APP_REGISTRO, SECAO_REGISTRO, chave, valor
+    If chave = "ClientSecret" Then
+        SegredoGravar valor
+    Else
+        SaveSetting APP_REGISTRO, SECAO_REGISTRO, chave, valor
+    End If
     If chave = "ClientId" Or chave = "ClientSecret" Or chave = "Ambiente" Then InvalidarToken
 End Sub
+
+' Há credencial gravada? Não decifra o segredo.
+Public Function CredencialConfigurada() As Boolean
+    CredencialConfigurada = Len(GetSetting(APP_REGISTRO, SECAO_REGISTRO, "ClientId", "")) > 0 And _
+        (Len(GetSetting(APP_REGISTRO, SECAO_REGISTRO, CHAVE_SEGREDO, "")) > 0 Or _
+         Len(GetSetting(APP_REGISTRO, SECAO_REGISTRO, CHAVE_SEGREDO_LEGADO, "")) > 0)
+End Function
+
+' Apaga client_id e client_secret deste usuário (computador compartilhado,
+' troca de funcionário, credencial revogada). Remetente e prazos ficam.
+Public Sub EsquecerCredencial()
+    ApagarConfig "ClientId"
+    ApagarConfig CHAVE_SEGREDO
+    ApagarConfig CHAVE_SEGREDO_LEGADO
+    InvalidarToken
+End Sub
+
+Private Function SegredoLer() As String
+    Dim protegido As String, legado As String
+
+    protegido = GetSetting(APP_REGISTRO, SECAO_REGISTRO, CHAVE_SEGREDO, "")
+    If Len(protegido) > 0 Then
+        SegredoLer = DpapiAbrir(protegido)
+        Exit Function
+    End If
+
+    legado = GetSetting(APP_REGISTRO, SECAO_REGISTRO, CHAVE_SEGREDO_LEGADO, "")
+    If Len(legado) > 0 Then
+        SegredoGravar legado     ' cifra e apaga o texto puro
+        SegredoLer = legado
+    End If
+End Function
+
+Private Sub SegredoGravar(ByVal valor As String)
+    If Len(valor) = 0 Then
+        ApagarConfig CHAVE_SEGREDO
+    Else
+        SaveSetting APP_REGISTRO, SECAO_REGISTRO, CHAVE_SEGREDO, DpapiProteger(valor)
+    End If
+    ApagarConfig CHAVE_SEGREDO_LEGADO
+End Sub
+
+Private Sub ApagarConfig(ByVal chave As String)
+    On Error Resume Next    ' DeleteSetting falha quando a chave não existe
+    DeleteSetting APP_REGISTRO, SECAO_REGISTRO, chave
+    On Error GoTo 0
+End Sub
+
+Private Function DpapiProteger(ByVal texto As String) As String
+    Dim entrada() As Byte, entropia() As Byte, saida() As Byte
+    Dim bEntrada As DATA_BLOB, bEntropia As DATA_BLOB, bSaida As DATA_BLOB, erro As Long
+
+    ExigirWindows
+    entrada = texto              ' UTF-16LE, sem perda
+    entropia = DPAPI_ENTROPIA
+    bEntrada.cbData = UBound(entrada) + 1
+    bEntrada.pbData = VarPtr(entrada(0))
+    bEntropia.cbData = UBound(entropia) + 1
+    bEntropia.pbData = VarPtr(entropia(0))
+
+    If CryptProtectData(bEntrada, 0, bEntropia, 0, 0, CRYPTPROTECT_UI_FORBIDDEN, bSaida) = 0 Then
+        erro = Err.LastDllError
+        Err.Raise ERR_CONFIG, "SignDocsBrasil", "O Windows não conseguiu proteger o client_secret (DPAPI, erro " & erro & "). Nada foi gravado."
+    End If
+    ReDim saida(0 To bSaida.cbData - 1)
+    CopyMemory saida(0), bSaida.pbData, bSaida.cbData
+    LocalFree bSaida.pbData
+    DpapiProteger = BytesParaBase64(saida)
+End Function
+
+Private Function DpapiAbrir(ByVal base64 As String) As String
+    Dim entrada() As Byte, entropia() As Byte, saida() As Byte
+    Dim bEntrada As DATA_BLOB, bEntropia As DATA_BLOB, bSaida As DATA_BLOB, ok As Boolean
+
+    ExigirWindows
+    On Error Resume Next
+    entrada = Base64ParaBytes(base64)
+    ok = (Err.Number = 0)
+    On Error GoTo 0
+    If ok Then
+        entropia = DPAPI_ENTROPIA
+        bEntrada.cbData = UBound(entrada) + 1
+        bEntrada.pbData = VarPtr(entrada(0))
+        bEntropia.cbData = UBound(entropia) + 1
+        bEntropia.pbData = VarPtr(entropia(0))
+        ok = (CryptUnprotectData(bEntrada, 0, bEntropia, 0, 0, CRYPTPROTECT_UI_FORBIDDEN, bSaida) <> 0)
+    End If
+    If Not ok Then
+        Err.Raise ERR_CONFIG, "SignDocsBrasil", "O client_secret gravado não pode ser lido por este usuário neste computador " & _
+            "(ele é protegido pelo Windows). Rode SignDocsBrasil_Configurar e informe o client_secret de novo."
+    End If
+
+    If bSaida.cbData > 0 Then
+        ReDim saida(0 To bSaida.cbData - 1)
+        CopyMemory saida(0), bSaida.pbData, bSaida.cbData
+        DpapiAbrir = saida
+    End If
+    LocalFree bSaida.pbData
+End Function
+
+Private Function NovoXmlBase64() As Object
+    Dim xml As Object
+    On Error Resume Next
+    Set xml = CreateObject("MSXML2.DOMDocument.6.0")
+    If xml Is Nothing Then Set xml = CreateObject("MSXML2.DOMDocument")
+    On Error GoTo 0
+    Set NovoXmlBase64 = xml.createElement("b64")
+    NovoXmlBase64.DataType = "bin.base64"
+End Function
+
+Private Function BytesParaBase64(ByRef b() As Byte) As String
+    Dim el As Object
+    Set el = NovoXmlBase64()
+    el.nodeTypedValue = b
+    BytesParaBase64 = Replace(Replace(el.Text, vbLf, ""), vbCr, "")
+End Function
+
+Private Function Base64ParaBytes(ByVal s As String) As Byte()
+    Dim el As Object
+    Set el = NovoXmlBase64()
+    el.Text = s
+    Base64ParaBytes = el.nodeTypedValue
+End Function
 
 Public Function Ambiente() As String
     If UCase$(ConfigLer("Ambiente", "HML")) = "PROD" Then Ambiente = "PROD" Else Ambiente = "HML"
