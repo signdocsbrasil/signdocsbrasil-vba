@@ -2,15 +2,21 @@ Attribute VB_Name = "SignDocsBrasilPlanilha"
 '==============================================================================
 ' SignDocs Brasil - macros da planilha (Excel para Windows)
 '
-' Cada linha da aba "SignDocsBrasil" é um documento para UM signatário. As macros:
+' Cada linha da aba "SignDocsBrasil" é UM signatário.
 '
-'   SignDocsBrasil_Configurar      credencial da API, ambiente e remetente
-'   SignDocsBrasil_CriarPlanilha   cria a aba "SignDocsBrasil" com as colunas certas
-'   SignDocsBrasil_Enviar          envia as linhas novas (e as que deram erro)
+'   - Coluna Envelope em branco: envio simples (um documento, um signatário).
+'   - Mesmo nome de Envelope em várias linhas: um documento para todos esses
+'     signatários (2 a 100), com um PDF final com todas as assinaturas.
+'     Coluna Ordem preenchida (1, 2, 3...): assinam nessa ordem. Em branco:
+'     todos assinam ao mesmo tempo.
+'
+'   SignDocsBrasil_Configurar      credencial da API, ambiente, remetente, prazos
+'   SignDocsBrasil_CriarPlanilha   cria a aba "SignDocsBrasil" com as colunas
+'   SignDocsBrasil_Enviar          envia as linhas novas (e retoma as com erro)
 '   SignDocsBrasil_Atualizar       atualiza o status e baixa os PDFs assinados
-'   SignDocsBrasil_Reenviar        linhas selecionadas: reenvia o convite, ou cria
-'                            uma sessão nova se a anterior expirou
-'   SignDocsBrasil_Cancelar        linhas selecionadas: cancela a assinatura
+'   SignDocsBrasil_Reenviar        linhas selecionadas: reenvia o convite, ou
+'                                  cria de novo o que expirou
+'   SignDocsBrasil_Cancelar        linhas selecionadas: cancela
 '
 ' Requer o módulo SignDocsBrasil.bas. Licença MIT.
 '==============================================================================
@@ -23,15 +29,19 @@ Private Const COL_EMAIL As Long = 2
 Private Const COL_DOC As Long = 3
 Private Const COL_ARQUIVO As Long = 4
 Private Const COL_PERFIL As Long = 5
-Private Const COL_STATUS As Long = 6
-Private Const COL_ENVIADO As Long = 7
-Private Const COL_CONCLUIDO As Long = 8
-Private Const COL_ASSINADO As Long = 9
-Private Const COL_OBS As Long = 10
-Private Const COL_SESSAO As Long = 11
-Private Const COL_TRANSACAO As Long = 12
-Private Const COL_CHAVE As Long = 13
-Private Const ULTIMA_COL As Long = 13
+Private Const COL_ENVELOPE As Long = 6
+Private Const COL_ORDEM As Long = 7
+Private Const COL_STATUS As Long = 8
+Private Const COL_ENVIADO As Long = 9
+Private Const COL_CONCLUIDO As Long = 10
+Private Const COL_ASSINADO As Long = 11
+Private Const COL_OBS As Long = 12
+Private Const COL_SESSAO As Long = 13
+Private Const COL_TRANSACAO As Long = 14
+Private Const COL_ENVELOPE_ID As Long = 15
+Private Const COL_CHAVE As Long = 16
+Private Const COL_CHAVE_ENV As Long = 17
+Private Const ULTIMA_COL As Long = 17
 
 Private Const ST_AGUARDANDO As String = "Aguardando assinatura"
 Private Const ST_ASSINADO As String = "Assinado"
@@ -41,6 +51,7 @@ Private Const ST_FALHOU As String = "Falhou"
 Private Const ST_ERRO As String = "Erro"
 
 Private Const PERFIS_LISTA As String = "Clique|Clique + código por e-mail|Certificado digital ICP-Brasil"
+Private Const MAX_SIGNATARIOS As Long = 100
 
 '------------------------------------------------------------------------------
 ' Macros públicas
@@ -48,7 +59,7 @@ Private Const PERFIS_LISTA As String = "Clique|Clique + código por e-mail|Certi
 Public Sub SignDocsBrasil_Configurar()
     Dim v As String
 
-    MsgBox "Você vai informar a credencial da API (client_id e client_secret), o ambiente e o remetente." & vbCrLf & vbCrLf & _
+    MsgBox "Você vai informar a credencial da API (client_id e client_secret), o ambiente, o remetente e os prazos." & vbCrLf & vbCrLf & _
            "Os dados ficam no registro do Windows deste usuário, não dentro da planilha." & vbCrLf & _
            "Atenção: a caixa de texto mostra o client_secret enquanto você digita.", vbInformation, "SignDocs Brasil"
 
@@ -78,9 +89,16 @@ Public Sub SignDocsBrasil_Configurar()
     If StrPtr(v) = 0 Then Exit Sub
     SignDocsBrasil.ConfigGravar "RemetenteEmail", LCase$(Trim$(v))
 
-    v = InputBox("Prazo para assinar, em minutos (5 a 1440; 1440 = 24 horas)", "SignDocs Brasil", CStr(SignDocsBrasil.ExpiraMinutos()))
+    v = InputBox("Prazo para assinar um envio simples, em minutos (5 a 1440; 1440 = 24 horas)", "SignDocs Brasil", CStr(SignDocsBrasil.ExpiraMinutos()))
     If StrPtr(v) = 0 Then Exit Sub
     SignDocsBrasil.ConfigGravar "ExpiraMinutos", CStr(Val(v))
+
+    v = InputBox("Prazo para assinar um envelope (vários signatários), em dias (1 a 7)", "SignDocs Brasil", _
+                 CStr(SignDocsBrasil.ExpiraMinutosEnvelope() \ 1440))
+    If StrPtr(v) = 0 Then Exit Sub
+    If Val(v) < 1 Then v = "1"
+    If Val(v) > 7 Then v = "7"
+    SignDocsBrasil.ConfigGravar "ExpiraMinutosEnvelope", CStr(CLng(Val(v)) * 1440)
 
     On Error GoTo Falha
     Application.Cursor = xlWait
@@ -109,9 +127,10 @@ Public Sub SignDocsBrasil_CriarPlanilha()
     Set ws = ActiveWorkbook.Worksheets.Add(Before:=ActiveWorkbook.Worksheets(1))
     ws.Name = NOME_ABA
 
-    cab = Array("Nome do signatário", "E-mail", "CPF ou CNPJ", "Arquivo", "Tipo de assinatura", "Status", _
-                "Enviado em", "Concluído em", "Arquivo assinado", "Observação", "ID da sessão", "Transação", "Chave (não editar)")
-    larguras = Array(28, 30, 18, 40, 30, 22, 17, 17, 40, 50, 30, 30, 38)
+    cab = Array("Nome do signatário", "E-mail", "CPF ou CNPJ", "Arquivo", "Tipo de assinatura", "Envelope", "Ordem", _
+                "Status", "Enviado em", "Concluído em", "Arquivo assinado", "Observação", _
+                "ID da sessão", "Transação", "ID do envelope", "Chave (não editar)", "Chave do envelope (não editar)")
+    larguras = Array(28, 30, 18, 40, 30, 22, 8, 22, 17, 17, 40, 50, 30, 30, 30, 38, 38)
     For i = 0 To ULTIMA_COL - 1
         ws.Cells(1, i + 1).Value = cab(i)
         ws.Columns(i + 1).ColumnWidth = larguras(i)
@@ -127,9 +146,11 @@ Public Sub SignDocsBrasil_CriarPlanilha()
 
     ' CPF/CNPJ como texto: senão o Excel come os zeros à esquerda
     ws.Columns(COL_DOC).NumberFormat = "@"
+    ws.Columns(COL_ORDEM).NumberFormat = "0"
     ws.Columns(COL_ENVIADO).NumberFormat = "dd/mm/yyyy hh:mm"
     ws.Columns(COL_CONCLUIDO).NumberFormat = "dd/mm/yyyy hh:mm"
     ws.Columns(COL_CHAVE).Hidden = True
+    ws.Columns(COL_CHAVE_ENV).Hidden = True
 
     With ws.Range(ws.Cells(2, COL_PERFIL), ws.Cells(5000, COL_PERFIL)).Validation
         .Delete
@@ -140,9 +161,17 @@ Public Sub SignDocsBrasil_CriarPlanilha()
         .InCellDropdown = True
         .ErrorMessage = "Escolha um tipo de assinatura da lista."
     End With
+    With ws.Range(ws.Cells(2, COL_ORDEM), ws.Cells(5000, COL_ORDEM)).Validation
+        .Delete
+        .Add Type:=xlValidateWholeNumber, AlertStyle:=xlValidAlertStop, Operator:=xlBetween, Formula1:="1", Formula2:=CStr(MAX_SIGNATARIOS)
+        .IgnoreBlank = True
+        .ErrorMessage = "Ordem é um número de 1 a " & MAX_SIGNATARIOS & "."
+    End With
 
     ws.Cells(1, COL_ARQUIVO).AddComment "Caminho completo do arquivo (C:\Contratos\joao.pdf) ou só o nome, se estiver na mesma pasta desta planilha. Até 10 MB."
     ws.Cells(1, COL_PERFIL).AddComment "A escolha do tipo de assinatura é sua. Veja os níveis legais em docs.signdocs.com.br/guias/perfis-assinatura-niveis-legais.html"
+    ws.Cells(1, COL_ENVELOPE).AddComment "Vários signatários no MESMO documento: dê o mesmo nome de envelope a todas as linhas dele (2 a 100), com o mesmo arquivo. Em branco: envio simples."
+    ws.Cells(1, COL_ORDEM).AddComment "Opcional, só para envelopes. Preencha 1, 2, 3... em todas as linhas do envelope para que assinem nessa ordem. Em branco: todos assinam ao mesmo tempo."
 
     ws.Activate
     ws.Range("A2").Select
@@ -152,7 +181,8 @@ Public Sub SignDocsBrasil_CriarPlanilha()
 End Sub
 
 Public Sub SignDocsBrasil_Enviar()
-    Dim ws As Worksheet, r As Long, ultima As Long, enviados As Long, erros As Long, status As String
+    Dim ws As Worksheet, r As Long, ultima As Long, enviados As Long, erros As Long
+    Dim grupos As Object, chave As Variant, grupo As Collection
 
     Set ws = AbaSignDocs()
     If ws Is Nothing Then Exit Sub
@@ -163,25 +193,37 @@ Public Sub SignDocsBrasil_Enviar()
               vbQuestion + vbOKCancel, "SignDocs Brasil") <> vbOK Then Exit Sub
 
     Application.Cursor = xlWait
+
+    ' Envios simples
     For r = 2 To ultima
-        status = CStr(ws.Cells(r, COL_STATUS).Value)
-        If Len(Trim$(CStr(ws.Cells(r, COL_NOME).Value))) > 0 _
-           And Len(CStr(ws.Cells(r, COL_SESSAO).Value)) = 0 _
-           And (status = "" Or status = ST_ERRO) Then
+        If Len(RotuloEnvelope(ws, r)) = 0 And LinhaPendente(ws, r) Then
             Application.StatusBar = "SignDocs Brasil: enviando linha " & r & " de " & ultima & "..."
             If EnviarLinha(ws, r) Then enviados = enviados + 1 Else erros = erros + 1
             DoEvents
         End If
     Next
+
+    ' Envelopes
+    Set grupos = GruposDeEnvelope(ws)
+    For Each chave In grupos.Keys
+        Set grupo = grupos(chave)
+        If GrupoTemPendente(ws, grupo) Then
+            Application.StatusBar = "SignDocs Brasil: enviando o envelope """ & CStr(ws.Cells(grupo(1), COL_ENVELOPE).Value) & """..."
+            EnviarGrupo ws, grupo, enviados, erros
+            DoEvents
+        End If
+    Next
+
     Application.StatusBar = False
     Application.Cursor = xlDefault
 
-    MsgBox "Enviados: " & enviados & vbCrLf & "Com erro: " & erros & IIf(erros > 0, " (veja a coluna Observação)", "") & vbCrLf & vbCrLf & _
-           "Salve a planilha para guardar os IDs das sessões.", IIf(erros > 0, vbExclamation, vbInformation), "SignDocs Brasil"
+    MsgBox "Signatários enviados: " & enviados & vbCrLf & "Com erro: " & erros & IIf(erros > 0, " (veja a coluna Observação)", "") & vbCrLf & vbCrLf & _
+           "Salve a planilha para guardar os IDs.", IIf(erros > 0, vbExclamation, vbInformation), "SignDocs Brasil"
 End Sub
 
 Public Sub SignDocsBrasil_Atualizar()
     Dim ws As Worksheet, r As Long, ultima As Long, n As Long, assinados As Long, erros As Long, status As String
+    Dim envelopes As Object, envId As Variant
 
     Set ws = AbaSignDocs()
     If ws Is Nothing Then Exit Sub
@@ -204,6 +246,17 @@ Public Sub SignDocsBrasil_Atualizar()
             End If
         End If
     Next
+
+    ' Envelopes em que todos assinaram: um PDF com todas as assinaturas
+    Set envelopes = LinhasPorEnvelopeId(ws)
+    For Each envId In envelopes.Keys
+        If EnvelopeConcluidoSemArquivo(ws, envelopes(envId)) Then
+            Application.StatusBar = "SignDocs Brasil: baixando o PDF do envelope..."
+            If Not BaixarEnvelope(ws, envelopes(envId), CStr(envId)) Then erros = erros + 1
+            DoEvents
+        End If
+    Next
+
     Application.StatusBar = False
     Application.Cursor = xlDefault
 
@@ -213,6 +266,7 @@ End Sub
 
 Public Sub SignDocsBrasil_Reenviar()
     Dim ws As Worksheet, r As Variant, linhas As Collection, status As String, ok As Long, erros As Long
+    Dim grupos As Object, recriar As Object, retomar As Object, chave As Variant, rotulo As String, linha As Variant
 
     Set ws = AbaSignDocs()
     If ws Is Nothing Then Exit Sub
@@ -223,53 +277,107 @@ Public Sub SignDocsBrasil_Reenviar()
     End If
     If Not PreparadoParaEnviar() Then Exit Sub
 
+    Set recriar = CreateObject("Scripting.Dictionary")
+    Set retomar = CreateObject("Scripting.Dictionary")
+
     Application.Cursor = xlWait
     For Each r In linhas
         status = CStr(ws.Cells(r, COL_STATUS).Value)
+        rotulo = RotuloEnvelope(ws, CLng(r))
         If status = ST_AGUARDANDO Then
+            ' Simples ou envelope: reenvia o e-mail daquele signatário
             If ReenviarConviteLinha(ws, CLng(r)) Then ok = ok + 1 Else erros = erros + 1
-        ElseIf status = ST_EXPIRADO Or status = ST_CANCELADO Or status = ST_FALHOU Then
-            ' Sessão anterior morreu: cria outra, com chave nova
-            LimparEnvio ws, CLng(r)
-            If EnviarLinha(ws, CLng(r)) Then ok = ok + 1 Else erros = erros + 1
-        ElseIf status = ST_ERRO And Len(CStr(ws.Cells(r, COL_SESSAO).Value)) = 0 Then
-            ' Envio anterior falhou: tenta de novo mantendo a chave (não duplica)
-            If EnviarLinha(ws, CLng(r)) Then ok = ok + 1 Else erros = erros + 1
+        ElseIf Len(rotulo) = 0 Then
+            If status = ST_EXPIRADO Or status = ST_CANCELADO Or status = ST_FALHOU Then
+                ' Sessão anterior morreu: cria outra, com chave nova
+                LimparEnvio ws, CLng(r)
+                If EnviarLinha(ws, CLng(r)) Then ok = ok + 1 Else erros = erros + 1
+            ElseIf status = ST_ERRO And Len(CStr(ws.Cells(r, COL_SESSAO).Value)) = 0 Then
+                ' Envio anterior falhou: tenta de novo mantendo a chave (não duplica)
+                If EnviarLinha(ws, CLng(r)) Then ok = ok + 1 Else erros = erros + 1
+            End If
+        Else
+            If status = ST_EXPIRADO Or status = ST_CANCELADO Or status = ST_FALHOU Then
+                recriar(LCase$(rotulo)) = rotulo
+            ElseIf status = ST_ERRO And Len(CStr(ws.Cells(r, COL_SESSAO).Value)) = 0 Then
+                retomar(LCase$(rotulo)) = rotulo
+            End If
         End If
         DoEvents
     Next
     Application.Cursor = xlDefault
+
+    Set grupos = GruposDeEnvelope(ws)
+
+    If recriar.Count > 0 Then
+        If MsgBox("Estes envelopes serão criados de novo, do zero: " & Join(recriar.Items, ", ") & "." & vbCrLf & vbCrLf & _
+                  "Todos os signatários deles recebem um convite novo e assinam de novo, inclusive quem já tinha assinado. Continuar?", _
+                  vbQuestion + vbYesNo + vbDefaultButton2, "SignDocs Brasil") = vbYes Then
+            Application.Cursor = xlWait
+            For Each chave In recriar.Keys
+                If grupos.Exists(chave) Then
+                    For Each linha In grupos(chave)
+                        LimparEnvio ws, CLng(linha)
+                    Next
+                    EnviarGrupo ws, grupos(chave), ok, erros
+                End If
+                If retomar.Exists(chave) Then retomar.Remove chave
+            Next
+            Application.Cursor = xlDefault
+        End If
+    End If
+
+    Application.Cursor = xlWait
+    For Each chave In retomar.Keys
+        If grupos.Exists(chave) Then EnviarGrupo ws, grupos(chave), ok, erros
+    Next
+    Application.Cursor = xlDefault
+
     MsgBox "Reenviados: " & ok & vbCrLf & "Com erro: " & erros, IIf(erros > 0, vbExclamation, vbInformation), "SignDocs Brasil"
 End Sub
 
 Public Sub SignDocsBrasil_Cancelar()
-    Dim ws As Worksheet, r As Variant, linhas As Collection, alvo As Long, ok As Long, erros As Long
+    Dim ws As Worksheet, r As Variant, linhas As Collection, simples As Long, ok As Long, erros As Long
+    Dim envs As Object, envId As String, chave As Variant, porEnvelope As Object, linha As Variant
 
     Set ws = AbaSignDocs()
     If ws Is Nothing Then Exit Sub
     Set linhas = LinhasSelecionadas(ws)
+    Set envs = CreateObject("Scripting.Dictionary")
     For Each r In linhas
-        If ws.Cells(r, COL_STATUS).Value = ST_AGUARDANDO Then alvo = alvo + 1
+        If ws.Cells(r, COL_STATUS).Value = ST_AGUARDANDO Then
+            envId = CStr(ws.Cells(r, COL_ENVELOPE_ID).Value)
+            If Len(envId) > 0 Then
+                envs(envId) = CStr(ws.Cells(r, COL_ENVELOPE).Value)
+            Else
+                simples = simples + 1
+            End If
+        End If
     Next
-    If alvo = 0 Then
+    If simples = 0 And envs.Count = 0 Then
         MsgBox "Selecione linhas com status """ & ST_AGUARDANDO & """.", vbInformation, "SignDocs Brasil"
         Exit Sub
     End If
-    If MsgBox("Cancelar " & alvo & " assinatura(s) pendente(s)? Os links enviados deixam de funcionar.", _
-              vbQuestion + vbYesNo + vbDefaultButton2, "SignDocs Brasil") <> vbYes Then Exit Sub
+    If MsgBox("Cancelar " & simples & " envio(s) simples e " & envs.Count & " envelope(s) inteiro(s)?" & vbCrLf & vbCrLf & _
+              "Em um envelope, todos os signatários pendentes são cancelados; as assinaturas já feitas ficam preservadas. " & _
+              "Os links enviados deixam de funcionar.", vbQuestion + vbYesNo + vbDefaultButton2, "SignDocs Brasil") <> vbYes Then Exit Sub
 
     Application.Cursor = xlWait
     For Each r In linhas
-        If ws.Cells(r, COL_STATUS).Value = ST_AGUARDANDO Then
+        If ws.Cells(r, COL_STATUS).Value = ST_AGUARDANDO And Len(CStr(ws.Cells(r, COL_ENVELOPE_ID).Value)) = 0 Then
             If CancelarLinha(ws, CLng(r)) Then ok = ok + 1 Else erros = erros + 1
         End If
+    Next
+    Set porEnvelope = LinhasPorEnvelopeId(ws)
+    For Each chave In envs.Keys
+        If CancelarEnvelopeLinhas(ws, porEnvelope(chave), CStr(chave)) Then ok = ok + 1 Else erros = erros + 1
     Next
     Application.Cursor = xlDefault
     MsgBox "Cancelados: " & ok & vbCrLf & "Com erro: " & erros, IIf(erros > 0, vbExclamation, vbInformation), "SignDocs Brasil"
 End Sub
 
 '------------------------------------------------------------------------------
-' Uma linha
+' Envio simples (uma linha)
 '------------------------------------------------------------------------------
 Private Function EnviarLinha(ByVal ws As Worksheet, ByVal r As Long) As Boolean
     Dim nome As String, email As String, documento As String, arquivo As String, perfil As String
@@ -277,27 +385,7 @@ Private Function EnviarLinha(ByVal ws As Worksheet, ByVal r As Long) As Boolean
 
     On Error GoTo Falha
 
-    nome = Trim$(CStr(ws.Cells(r, COL_NOME).Value))
-    email = LCase$(Trim$(CStr(ws.Cells(r, COL_EMAIL).Value)))
-    documento = DigitosDocumento(ws.Cells(r, COL_DOC))
-    arquivo = CaminhoArquivo(ws, CStr(ws.Cells(r, COL_ARQUIVO).Value))
-    perfil = CodigoPerfil(CStr(ws.Cells(r, COL_PERFIL).Value))
-
-    If Len(nome) = 0 Then
-        msg = "Informe o nome do signatário."
-    ElseIf InStr(email, "@") < 2 Or InStr(email, " ") > 0 Then
-        msg = "E-mail inválido."
-    ElseIf email = LCase$(SignDocsBrasil.ConfigLer("RemetenteEmail")) Then
-        msg = "O signatário é você (mesmo e-mail do remetente): o convite não seria enviado. Assine seus próprios documentos pelo app ou pelo painel."
-    ElseIf Len(documento) <> 11 And Len(documento) <> 14 Then
-        msg = "CPF (11 dígitos) ou CNPJ (14 dígitos) inválido."
-    ElseIf Len(arquivo) = 0 Then
-        msg = "Informe o arquivo."
-    ElseIf Len(Dir$(arquivo)) = 0 Then
-        msg = "Arquivo não encontrado: " & arquivo
-    ElseIf Len(perfil) = 0 Then
-        msg = "Escolha o tipo de assinatura na lista."
-    End If
+    msg = ValidarLinha(ws, r, nome, email, documento, arquivo, perfil)
     If Len(msg) > 0 Then
         MarcarErro ws, r, msg
         Exit Function
@@ -309,18 +397,9 @@ Private Function EnviarLinha(ByVal ws As Worksheet, ByVal r As Long) As Boolean
     If Len(CStr(ws.Cells(r, COL_CHAVE).Value)) = 0 Then ws.Cells(r, COL_CHAVE).Value = SignDocsBrasil.NovoUuid()
 
     Set resp = SignDocsBrasil.CriarSessao(nome, email, documento, perfil, arquivo, _
-                                    CStr(ws.Cells(r, COL_CHAVE).Value), ws.Parent.Name & "!" & r)
+                                          CStr(ws.Cells(r, COL_CHAVE).Value), ws.Parent.Name & "!" & r)
 
-    ws.Cells(r, COL_SESSAO).Value = SignDocsBrasil.Campo(resp, "sessionId")
-    ws.Cells(r, COL_TRANSACAO).Value = SignDocsBrasil.Campo(resp, "transactionId")
-    ws.Cells(r, COL_STATUS).Value = ST_AGUARDANDO
-    ws.Cells(r, COL_ENVIADO).Value = Now
-    If SignDocsBrasil.Campo(resp, "inviteSent") = "true" Then
-        ws.Cells(r, COL_OBS).Value = "Convite enviado para " & email & ". Prazo: " & PrazoTexto(SignDocsBrasil.Campo(resp, "expiresAt")) & "."
-    Else
-        ws.Cells(r, COL_OBS).Value = "Sessão criada, mas o envio do convite não foi confirmado. Use SignDocsBrasil_Reenviar nesta linha."
-    End If
-    PintarLinha ws, r, ST_AGUARDANDO
+    RegistrarEnvio ws, r, resp, email
     EnviarLinha = True
     Exit Function
 
@@ -334,10 +413,204 @@ Falha:
     MarcarErro ws, r, descErro
 End Function
 
-Private Function AtualizarLinha(ByVal ws As Worksheet, ByVal r As Long) As Boolean
-    Dim resp As Object, apiStatus As String, novo As String, tx As String
+'------------------------------------------------------------------------------
+' Envelope (várias linhas com o mesmo nome na coluna Envelope)
+'
+' Pode ser retomado: se a rede cair no meio, rodar de novo reaproveita o
+' envelope já criado (ID gravado nas linhas) e só adiciona quem faltou, com a
+' mesma chave de idempotência de cada linha.
+'------------------------------------------------------------------------------
+Private Sub EnviarGrupo(ByVal ws As Worksheet, ByVal linhas As Collection, ByRef enviados As Long, ByRef erros As Long)
+    Dim r As Variant, n As Long, msgGrupo As String, msgLinha As String, invalidas As Long
+    Dim nome As String, email As String, documento As String, arquivo As String, perfil As String
+    Dim arquivoGrupo As String, emails As Object, ordens As Object, comOrdem As Long, sequencial As Boolean
+    Dim envId As String, posicao As Long, ordem As Long, rotulo As String, linhasInvalidas As Object
+
+    n = linhas.Count
+    Set linhasInvalidas = CreateObject("Scripting.Dictionary")
+    rotulo = CStr(ws.Cells(linhas(1), COL_ENVELOPE).Value)
+    Set emails = CreateObject("Scripting.Dictionary")
+    Set ordens = CreateObject("Scripting.Dictionary")
+
+    ' 1. Cada linha precisa ser válida sozinha
+    For Each r In linhas
+        If Len(CStr(ws.Cells(r, COL_SESSAO).Value)) = 0 Then
+            msgLinha = ValidarLinha(ws, CLng(r), nome, email, documento, arquivo, perfil)
+            If Len(msgLinha) > 0 Then
+                MarcarErro ws, CLng(r), msgLinha
+                linhasInvalidas(CLng(r)) = True
+                invalidas = invalidas + 1
+            End If
+        End If
+    Next
+
+    ' 2. Regras do envelope
+    If n < 2 Then
+        msgGrupo = "O envelope """ & rotulo & """ tem um só signatário. Apague o nome do envelope para um envio simples, ou adicione os outros signatários."
+    ElseIf n > MAX_SIGNATARIOS Then
+        msgGrupo = "O envelope """ & rotulo & """ tem " & n & " signatários; o máximo é " & MAX_SIGNATARIOS & ". Divida em vários envelopes."
+    End If
+
+    If Len(msgGrupo) = 0 Then
+        For Each r In linhas
+            arquivo = LCase$(CaminhoArquivo(ws, CStr(ws.Cells(r, COL_ARQUIVO).Value)))
+            If Len(arquivoGrupo) = 0 Then arquivoGrupo = arquivo
+            If arquivo <> arquivoGrupo Then
+                msgGrupo = "Todas as linhas do envelope """ & rotulo & """ precisam ter o mesmo arquivo."
+                Exit For
+            End If
+            email = LCase$(Trim$(CStr(ws.Cells(r, COL_EMAIL).Value)))
+            If emails.Exists(email) Then
+                msgGrupo = "O e-mail " & email & " aparece duas vezes no envelope """ & rotulo & """."
+                Exit For
+            End If
+            emails(email) = True
+            If Len(Trim$(CStr(ws.Cells(r, COL_ORDEM).Value))) > 0 Then
+                comOrdem = comOrdem + 1
+                ordem = CLng(Val(CStr(ws.Cells(r, COL_ORDEM).Value)))
+                If ordem < 1 Or ordem > n Or ordens.Exists(ordem) Then
+                    msgGrupo = "No envelope """ & rotulo & """, a Ordem deve usar cada número de 1 a " & n & " uma única vez."
+                    Exit For
+                End If
+                ordens(ordem) = True
+            End If
+        Next
+    End If
+    If Len(msgGrupo) = 0 And comOrdem > 0 And comOrdem < n Then
+        msgGrupo = "No envelope """ & rotulo & """, preencha a Ordem em todas as linhas ou em nenhuma."
+    End If
+    sequencial = (comOrdem = n)
+
+    If Len(msgGrupo) > 0 Or invalidas > 0 Then
+        For Each r In linhas
+            If Len(CStr(ws.Cells(r, COL_SESSAO).Value)) = 0 Then
+                If Len(msgGrupo) > 0 Then
+                    MarcarErro ws, CLng(r), msgGrupo
+                ElseIf Not linhasInvalidas.Exists(CLng(r)) Then
+                    MarcarErro ws, CLng(r), "Não enviado: corrija a(s) outra(s) linha(s) com erro do envelope """ & rotulo & """."
+                End If
+                erros = erros + 1
+            End If
+        Next
+        Exit Sub
+    End If
+
+    ' 3. Cria o envelope (ou reaproveita o que já foi criado)
+    For Each r In linhas
+        If Len(CStr(ws.Cells(r, COL_ENVELOPE_ID).Value)) > 0 Then
+            envId = CStr(ws.Cells(r, COL_ENVELOPE_ID).Value)
+            Exit For
+        End If
+    Next
+    If Len(envId) = 0 Then
+        envId = CriarEnvelopeDoGrupo(ws, linhas, CaminhoArquivo(ws, CStr(ws.Cells(linhas(1), COL_ARQUIVO).Value)), sequencial)
+        If Len(envId) = 0 Then
+            erros = erros + n
+            Exit Sub
+        End If
+    End If
+
+    ' 4. Adiciona cada signatário que ainda não está no envelope
+    posicao = 0
+    For Each r In linhas
+        posicao = posicao + 1
+        If Len(CStr(ws.Cells(r, COL_SESSAO).Value)) = 0 Then
+            If sequencial Then ordem = CLng(Val(CStr(ws.Cells(r, COL_ORDEM).Value))) Else ordem = posicao
+            If AdicionarLinhaAoEnvelope(ws, CLng(r), envId, ordem) Then enviados = enviados + 1 Else erros = erros + 1
+            DoEvents
+        End If
+    Next
+End Sub
+
+Private Function CriarEnvelopeDoGrupo(ByVal ws As Worksheet, ByVal linhas As Collection, ByVal arquivo As String, _
+                                      ByVal sequencial As Boolean) As String
+    Dim r As Variant, chaveEnv As String, resp As Object, envId As String, st As Long, descErro As String
 
     On Error GoTo Falha
+
+    For Each r In linhas
+        If Len(CStr(ws.Cells(r, COL_CHAVE_ENV).Value)) > 0 Then
+            chaveEnv = CStr(ws.Cells(r, COL_CHAVE_ENV).Value)
+            Exit For
+        End If
+    Next
+    If Len(chaveEnv) = 0 Then chaveEnv = SignDocsBrasil.NovoUuid()
+    For Each r In linhas
+        ws.Cells(r, COL_CHAVE_ENV).Value = chaveEnv
+    Next
+
+    Set resp = SignDocsBrasil.CriarEnvelope(arquivo, linhas.Count, sequencial, chaveEnv, _
+                                            ws.Parent.Name & "!" & CStr(ws.Cells(linhas(1), COL_ENVELOPE).Value))
+    envId = SignDocsBrasil.Campo(resp, "envelopeId")
+    For Each r In linhas
+        ws.Cells(r, COL_ENVELOPE_ID).Value = envId
+    Next
+    CriarEnvelopeDoGrupo = envId
+    Exit Function
+
+Falha:
+    st = SignDocsBrasil.StatusDoErro(Err.Number)
+    descErro = Err.Description
+    For Each r In linhas
+        If st >= 400 And st < 500 And st <> 429 Then ws.Cells(r, COL_CHAVE_ENV).ClearContents
+        MarcarErro ws, CLng(r), "Não foi possível criar o envelope: " & descErro
+    Next
+End Function
+
+Private Function AdicionarLinhaAoEnvelope(ByVal ws As Worksheet, ByVal r As Long, ByVal envId As String, ByVal ordem As Long) As Boolean
+    Dim nome As String, email As String, documento As String, arquivo As String, perfil As String
+    Dim msg As String, resp As Object, st As Long, descErro As String
+
+    On Error GoTo Falha
+
+    msg = ValidarLinha(ws, r, nome, email, documento, arquivo, perfil)
+    If Len(msg) > 0 Then
+        MarcarErro ws, r, msg
+        Exit Function
+    End If
+    If Len(CStr(ws.Cells(r, COL_CHAVE).Value)) = 0 Then ws.Cells(r, COL_CHAVE).Value = SignDocsBrasil.NovoUuid()
+
+    Set resp = SignDocsBrasil.AdicionarSignatarioEnvelope(envId, nome, email, documento, perfil, ordem, _
+                                                          CStr(ws.Cells(r, COL_CHAVE).Value), ws.Parent.Name & "!" & r)
+    RegistrarEnvio ws, r, resp, email
+    AdicionarLinhaAoEnvelope = True
+    Exit Function
+
+Falha:
+    st = SignDocsBrasil.StatusDoErro(Err.Number)
+    descErro = Err.Description
+    If st >= 400 And st < 500 And st <> 429 Then ws.Cells(r, COL_CHAVE).ClearContents
+    If st = 409 Then
+        descErro = descErro & " O envelope já foi criado com outro número de signatários: para mudar quem assina, cancele-o e reenvie."
+    End If
+    MarcarErro ws, r, descErro
+End Function
+
+' Grava o resultado de uma criação (sessão simples ou signatário de envelope).
+Private Sub RegistrarEnvio(ByVal ws As Worksheet, ByVal r As Long, ByVal resp As Object, ByVal email As String)
+    ws.Cells(r, COL_SESSAO).Value = SignDocsBrasil.Campo(resp, "sessionId")
+    ws.Cells(r, COL_TRANSACAO).Value = SignDocsBrasil.Campo(resp, "transactionId")
+    ws.Cells(r, COL_STATUS).Value = ST_AGUARDANDO
+    ws.Cells(r, COL_ENVIADO).Value = Now
+    If SignDocsBrasil.Campo(resp, "inviteDeferred") = "true" Then
+        ws.Cells(r, COL_OBS).Value = "Na fila: o convite vai para " & email & " quando o signatário " & _
+            SignDocsBrasil.Campo(resp, "invitedAfterSigner") & " assinar. Prazo: " & PrazoTexto(SignDocsBrasil.Campo(resp, "expiresAt")) & "."
+    ElseIf SignDocsBrasil.Campo(resp, "inviteSent") = "true" Then
+        ws.Cells(r, COL_OBS).Value = "Convite enviado para " & email & ". Prazo: " & PrazoTexto(SignDocsBrasil.Campo(resp, "expiresAt")) & "."
+    Else
+        ws.Cells(r, COL_OBS).Value = "Enviado, mas o envio do convite não foi confirmado. Use SignDocsBrasil_Reenviar nesta linha."
+    End If
+    PintarLinha ws, r, ST_AGUARDANDO
+End Sub
+
+'------------------------------------------------------------------------------
+' Atualização, download, reenvio, cancelamento
+'------------------------------------------------------------------------------
+Private Function AtualizarLinha(ByVal ws As Worksheet, ByVal r As Long) As Boolean
+    Dim resp As Object, apiStatus As String, novo As String, tx As String, ehEnvelope As Boolean
+
+    On Error GoTo Falha
+    ehEnvelope = (Len(CStr(ws.Cells(r, COL_ENVELOPE_ID).Value)) > 0)
     Set resp = SignDocsBrasil.StatusSessao(CStr(ws.Cells(r, COL_SESSAO).Value))
     apiStatus = SignDocsBrasil.Campo(resp, "status")
     novo = StatusLegivel(apiStatus)
@@ -350,8 +623,14 @@ Private Function AtualizarLinha(ByVal ws As Worksheet, ByVal r As Long) As Boole
         If Len(SignDocsBrasil.Campo(resp, "completedAt")) > 0 Then
             ws.Cells(r, COL_CONCLUIDO).Value = SignDocsBrasil.IsoParaDataLocal(SignDocsBrasil.Campo(resp, "completedAt"))
         End If
-        If Len(CStr(ws.Cells(r, COL_ASSINADO).Value)) = 0 Then BaixarAssinado ws, r
-        ws.Cells(r, COL_OBS).Value = "Assinado."
+        If ehEnvelope Then
+            If Len(CStr(ws.Cells(r, COL_ASSINADO).Value)) = 0 Then
+                ws.Cells(r, COL_OBS).Value = "Assinado. O PDF com todas as assinaturas é baixado quando todos do envelope assinarem."
+            End If
+        Else
+            If Len(CStr(ws.Cells(r, COL_ASSINADO).Value)) = 0 Then BaixarAssinado ws, r
+            ws.Cells(r, COL_OBS).Value = "Assinado."
+        End If
     Case "EXPIRED"
         ws.Cells(r, COL_OBS).Value = "Prazo esgotado sem assinatura. Selecione a linha e rode SignDocsBrasil_Reenviar para mandar de novo."
     Case "CANCELLED"
@@ -368,12 +647,7 @@ Falha:
 End Function
 
 Private Sub BaixarAssinado(ByVal ws As Worksheet, ByVal r As Long)
-    Dim urls As Object, pasta As String, base As String, destino As String, url As String, ext As String
-
-    pasta = ws.Parent.Path
-    If Len(pasta) = 0 Then Err.Raise SignDocsBrasil.ERR_CONFIG, "SignDocsBrasil", "Salve a planilha antes: os PDFs assinados vão para a pasta ""Assinados"" ao lado dela."
-    pasta = pasta & "\Assinados"
-    If Len(Dir$(pasta, vbDirectory)) = 0 Then MkDir pasta
+    Dim urls As Object, base As String, destino As String, url As String, ext As String
 
     Set urls = SignDocsBrasil.UrlsDownload(CStr(ws.Cells(r, COL_TRANSACAO).Value))
     If SignDocsBrasil.Campo(urls, "documentFormat") = "pdf" And Len(SignDocsBrasil.Campo(urls, "signedUrl")) > 0 Then
@@ -386,13 +660,48 @@ Private Sub BaixarAssinado(ByVal ws As Worksheet, ByVal r As Long)
     End If
     If Len(url) = 0 Then Err.Raise SignDocsBrasil.ERR_REDE, "SignDocsBrasil", "A API ainda não disponibilizou o arquivo assinado. Rode SignDocsBrasil_Atualizar mais tarde."
 
-    base = SignDocsBrasil.NomeDoArquivo(CStr(ws.Cells(r, COL_ARQUIVO).Value))
-    If ext = ".pdf" And LCase$(Right$(base, 4)) = ".pdf" Then base = Left$(base, Len(base) - 4)
-    destino = pasta & "\" & NomeSeguro(base & " - " & CStr(ws.Cells(r, COL_NOME).Value) & " - assinado") & ext
+    base = NomeBase(CStr(ws.Cells(r, COL_ARQUIVO).Value), ext)
+    destino = PastaAssinados(ws) & "\" & NomeSeguro(base & " - " & CStr(ws.Cells(r, COL_NOME).Value) & " - assinado") & ext
 
     SignDocsBrasil.BaixarParaArquivo url, destino
     ws.Hyperlinks.Add Anchor:=ws.Cells(r, COL_ASSINADO), Address:=destino, TextToDisplay:=SignDocsBrasil.NomeDoArquivo(destino)
 End Sub
+
+' Todos do envelope assinaram: baixa o PDF com o carimbo de todas as
+' assinaturas e liga o arquivo em todas as linhas. Documento que não é PDF:
+' cada signatário tem seu .p7s, baixado linha a linha.
+Private Function BaixarEnvelope(ByVal ws As Worksheet, ByVal linhas As Collection, ByVal envId As String) As Boolean
+    Dim resp As Object, url As String, destino As String, r As Variant, base As String, arquivo As String
+
+    On Error GoTo Falha
+    arquivo = CStr(ws.Cells(linhas(1), COL_ARQUIVO).Value)
+    If LCase$(Right$(Trim$(arquivo), 4)) <> ".pdf" Then
+        For Each r In linhas
+            If Len(CStr(ws.Cells(r, COL_ASSINADO).Value)) = 0 Then BaixarAssinado ws, CLng(r)
+        Next
+    Else
+        Set resp = SignDocsBrasil.DocumentoCombinado(envId)
+        url = SignDocsBrasil.Campo(resp, "downloadUrl")
+        If Len(url) = 0 Then Err.Raise SignDocsBrasil.ERR_REDE, "SignDocsBrasil", "A API ainda não gerou o PDF do envelope. Rode SignDocsBrasil_Atualizar mais tarde."
+        base = NomeBase(arquivo, ".pdf")
+        destino = PastaAssinados(ws) & "\" & NomeSeguro(base & " - " & CStr(ws.Cells(linhas(1), COL_ENVELOPE).Value) & " - assinado") & ".pdf"
+        SignDocsBrasil.BaixarParaArquivo url, destino
+        For Each r In linhas
+            ws.Hyperlinks.Add Anchor:=ws.Cells(r, COL_ASSINADO), Address:=destino, TextToDisplay:=SignDocsBrasil.NomeDoArquivo(destino)
+        Next
+    End If
+    For Each r In linhas
+        ws.Cells(r, COL_OBS).Value = "Assinado por todos do envelope."
+        ws.Cells(r, COL_OBS).Font.Color = RGB(0, 0, 0)
+    Next
+    BaixarEnvelope = True
+    Exit Function
+Falha:
+    For Each r In linhas
+        ws.Cells(r, COL_OBS).Value = "Todos assinaram, mas o download falhou: " & Err.Description
+        ws.Cells(r, COL_OBS).Font.Color = RGB(185, 28, 28)
+    Next
+End Function
 
 Private Function ReenviarConviteLinha(ByVal ws As Worksheet, ByVal r As Long) As Boolean
     On Error GoTo Falha
@@ -423,9 +732,119 @@ Falha:
     ws.Cells(r, COL_OBS).Font.Color = RGB(185, 28, 28)
 End Function
 
+Private Function CancelarEnvelopeLinhas(ByVal ws As Worksheet, ByVal linhas As Collection, ByVal envId As String) As Boolean
+    Dim r As Variant
+    On Error GoTo Falha
+    SignDocsBrasil.CancelarEnvelope envId
+    For Each r In linhas
+        If ws.Cells(r, COL_STATUS).Value = ST_AGUARDANDO Then
+            ws.Cells(r, COL_STATUS).Value = ST_CANCELADO
+            ws.Cells(r, COL_OBS).Value = "Envelope cancelado em " & Format$(Now, "dd/mm/yyyy hh:mm") & "."
+            PintarLinha ws, CLng(r), ST_CANCELADO
+        End If
+    Next
+    CancelarEnvelopeLinhas = True
+    Exit Function
+Falha:
+    For Each r In linhas
+        If ws.Cells(r, COL_STATUS).Value = ST_AGUARDANDO Then
+            ws.Cells(r, COL_OBS).Value = "Não foi possível cancelar o envelope: " & Err.Description
+            ws.Cells(r, COL_OBS).Font.Color = RGB(185, 28, 28)
+        End If
+    Next
+End Function
+
 '------------------------------------------------------------------------------
 ' Auxiliares
 '------------------------------------------------------------------------------
+
+' Valida uma linha e devolve os valores normalizados. Devolve "" se estiver ok.
+Private Function ValidarLinha(ByVal ws As Worksheet, ByVal r As Long, ByRef nome As String, ByRef email As String, _
+        ByRef documento As String, ByRef arquivo As String, ByRef perfil As String) As String
+    nome = Trim$(CStr(ws.Cells(r, COL_NOME).Value))
+    email = LCase$(Trim$(CStr(ws.Cells(r, COL_EMAIL).Value)))
+    documento = DigitosDocumento(ws.Cells(r, COL_DOC))
+    arquivo = CaminhoArquivo(ws, CStr(ws.Cells(r, COL_ARQUIVO).Value))
+    perfil = CodigoPerfil(CStr(ws.Cells(r, COL_PERFIL).Value))
+
+    If Len(nome) = 0 Then
+        ValidarLinha = "Informe o nome do signatário."
+    ElseIf InStr(email, "@") < 2 Or InStr(email, " ") > 0 Then
+        ValidarLinha = "E-mail inválido."
+    ElseIf email = LCase$(SignDocsBrasil.ConfigLer("RemetenteEmail")) Then
+        ValidarLinha = "O signatário é você (mesmo e-mail do remetente): o convite não seria enviado. Assine seus próprios documentos pelo app ou pelo painel."
+    ElseIf Len(documento) <> 11 And Len(documento) <> 14 Then
+        ValidarLinha = "CPF (11 dígitos) ou CNPJ (14 dígitos) inválido."
+    ElseIf Len(arquivo) = 0 Then
+        ValidarLinha = "Informe o arquivo."
+    ElseIf Len(Dir$(arquivo)) = 0 Then
+        ValidarLinha = "Arquivo não encontrado: " & arquivo
+    ElseIf Len(perfil) = 0 Then
+        ValidarLinha = "Escolha o tipo de assinatura na lista."
+    End If
+End Function
+
+Private Function LinhaPendente(ByVal ws As Worksheet, ByVal r As Long) As Boolean
+    Dim status As String
+    status = CStr(ws.Cells(r, COL_STATUS).Value)
+    LinhaPendente = Len(Trim$(CStr(ws.Cells(r, COL_NOME).Value))) > 0 _
+                    And Len(CStr(ws.Cells(r, COL_SESSAO).Value)) = 0 _
+                    And (status = "" Or status = ST_ERRO)
+End Function
+
+Private Function RotuloEnvelope(ByVal ws As Worksheet, ByVal r As Long) As String
+    RotuloEnvelope = Trim$(CStr(ws.Cells(r, COL_ENVELOPE).Value))
+End Function
+
+' nome do envelope (minúsculas) -> Collection de linhas, na ordem da planilha
+Private Function GruposDeEnvelope(ByVal ws As Worksheet) As Object
+    Dim d As Object, r As Long, ultima As Long, k As String
+    Set d = CreateObject("Scripting.Dictionary")
+    ultima = UltimaLinha(ws)
+    For r = 2 To ultima
+        k = LCase$(RotuloEnvelope(ws, r))
+        If Len(k) > 0 And Len(Trim$(CStr(ws.Cells(r, COL_NOME).Value))) > 0 Then
+            If Not d.Exists(k) Then d.Add k, New Collection
+            d(k).Add r
+        End If
+    Next
+    Set GruposDeEnvelope = d
+End Function
+
+' ID do envelope -> Collection de linhas
+Private Function LinhasPorEnvelopeId(ByVal ws As Worksheet) As Object
+    Dim d As Object, r As Long, ultima As Long, k As String
+    Set d = CreateObject("Scripting.Dictionary")
+    ultima = UltimaLinha(ws)
+    For r = 2 To ultima
+        k = CStr(ws.Cells(r, COL_ENVELOPE_ID).Value)
+        If Len(k) > 0 Then
+            If Not d.Exists(k) Then d.Add k, New Collection
+            d(k).Add r
+        End If
+    Next
+    Set LinhasPorEnvelopeId = d
+End Function
+
+Private Function GrupoTemPendente(ByVal ws As Worksheet, ByVal linhas As Collection) As Boolean
+    Dim r As Variant
+    For Each r In linhas
+        If LinhaPendente(ws, CLng(r)) Then
+            GrupoTemPendente = True
+            Exit Function
+        End If
+    Next
+End Function
+
+Private Function EnvelopeConcluidoSemArquivo(ByVal ws As Worksheet, ByVal linhas As Collection) As Boolean
+    Dim r As Variant, faltaArquivo As Boolean
+    For Each r In linhas
+        If ws.Cells(r, COL_STATUS).Value <> ST_ASSINADO Then Exit Function
+        If Len(CStr(ws.Cells(r, COL_ASSINADO).Value)) = 0 Then faltaArquivo = True
+    Next
+    EnvelopeConcluidoSemArquivo = faltaArquivo
+End Function
+
 Private Function AbaSignDocs() As Worksheet
     On Error Resume Next
     Set AbaSignDocs = ActiveWorkbook.Worksheets(NOME_ABA)
@@ -482,10 +901,12 @@ End Function
 
 Private Sub LimparEnvio(ByVal ws As Worksheet, ByVal r As Long)
     Dim col As Variant
-    For Each col In Array(COL_STATUS, COL_ENVIADO, COL_CONCLUIDO, COL_ASSINADO, COL_OBS, COL_SESSAO, COL_TRANSACAO, COL_CHAVE)
+    For Each col In Array(COL_STATUS, COL_ENVIADO, COL_CONCLUIDO, COL_ASSINADO, COL_OBS, COL_SESSAO, COL_TRANSACAO, _
+                          COL_ENVELOPE_ID, COL_CHAVE, COL_CHAVE_ENV)
         ws.Cells(r, col).ClearContents
     Next
     ws.Cells(r, COL_ASSINADO).Hyperlinks.Delete
+    ws.Cells(r, COL_STATUS).Interior.Pattern = xlNone
 End Sub
 
 Private Sub MarcarErro(ByVal ws As Worksheet, ByVal r As Long, ByVal msg As String)
@@ -560,6 +981,21 @@ Private Function CaminhoArquivo(ByVal ws As Worksheet, ByVal texto As String) As
     Else
         CaminhoArquivo = texto
     End If
+End Function
+
+Private Function PastaAssinados(ByVal ws As Worksheet) As String
+    Dim pasta As String
+    pasta = ws.Parent.Path
+    If Len(pasta) = 0 Then Err.Raise SignDocsBrasil.ERR_CONFIG, "SignDocsBrasil", "Salve a planilha antes: os arquivos assinados vão para a pasta ""Assinados"" ao lado dela."
+    pasta = pasta & "\Assinados"
+    If Len(Dir$(pasta, vbDirectory)) = 0 Then MkDir pasta
+    PastaAssinados = pasta
+End Function
+
+' Nome do arquivo sem a extensão .pdf, quando o destino também é .pdf
+Private Function NomeBase(ByVal caminho As String, ByVal ext As String) As String
+    NomeBase = SignDocsBrasil.NomeDoArquivo(Trim$(caminho))
+    If ext = ".pdf" And LCase$(Right$(NomeBase, 4)) = ".pdf" Then NomeBase = Left$(NomeBase, Len(NomeBase) - 4)
 End Function
 
 Private Function NomeSeguro(ByVal s As String) As String

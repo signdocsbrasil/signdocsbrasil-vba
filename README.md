@@ -25,6 +25,19 @@ Tutorial completo: https://www.signdocs.com.br/integracao-excel-vba-assinatura.h
 Requisitos: Office para Windows (2016 ou mais novo, 32 ou 64 bits). Nenhuma referência precisa ser
 marcada em Ferramentas › Referências. Não funciona no Mac.
 
+## Vários signatários no mesmo documento (envelopes)
+
+Dê o mesmo nome, na coluna **Envelope**, a todas as linhas do mesmo documento (2 a 100 signatários,
+mesmo arquivo). Coluna **Ordem** preenchida (1, 2, 3…) em todas elas: assinam nessa ordem, e a SignDocs
+só manda o convite de cada um quando o anterior assina. Em branco: todos assinam ao mesmo tempo.
+Linhas sem envelope continuam sendo envios simples.
+
+- Prazo de até 7 dias (envio simples: até 24 horas).
+- Quando todos assinam, `SignDocsBrasil_Atualizar` baixa um PDF com todas as assinaturas e liga o arquivo em todas as linhas.
+- O envio é retomável: se a rede cair no meio, rodar de novo reaproveita o envelope já criado e só adiciona quem faltou.
+- `SignDocsBrasil_Cancelar` numa linha de envelope cancela o envelope inteiro (assinaturas já feitas são preservadas).
+- O número de signatários é fixado quando o envelope é criado. Para mudar quem assina, cancele e reenvie.
+
 ## Uso do núcleo em código
 
 ```vb
@@ -34,6 +47,9 @@ Set resp = SignDocsBrasil.CriarSessao("Maria Souza", "maria@exemplo.com.br", "12
 Debug.Print SignDocsBrasil.Campo(resp, "sessionId")
 Debug.Print SignDocsBrasil.Campo(SignDocsBrasil.StatusSessao(SignDocsBrasil.Campo(resp, "sessionId")), "status")
 ```
+
+Envelopes: `CriarEnvelope`, `AdicionarSignatarioEnvelope`, `ConsultarEnvelope`, `CancelarEnvelope`,
+`DocumentoCombinado`.
 
 Erros da API viram erros do VBA; `SignDocsBrasil.StatusDoErro(Err.Number)` devolve o status HTTP.
 

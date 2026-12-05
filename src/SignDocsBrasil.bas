@@ -14,7 +14,7 @@ Attribute VB_Name = "SignDocsBrasil"
 Option Explicit
 Option Private Module
 
-Public Const SIGNDOCS_VBA_VERSION As String = "0.1.0"
+Public Const SIGNDOCS_VBA_VERSION As String = "0.2.0"
 
 Private Const APP_REGISTRO As String = "SignDocsBrasil"
 Private Const SECAO_REGISTRO As String = "Config"
@@ -80,6 +80,15 @@ Public Function UrlBase() As String
     If Ambiente() = "PROD" Then UrlBase = URL_PROD Else UrlBase = URL_HML
 End Function
 
+' Prazo dos envelopes (vários signatários): até 7 dias. Padrão 7 dias.
+Public Function ExpiraMinutosEnvelope() As Long
+    Dim v As Long
+    v = Val(ConfigLer("ExpiraMinutosEnvelope", "10080"))
+    If v < 5 Then v = 5
+    If v > 10080 Then v = 10080
+    ExpiraMinutosEnvelope = v
+End Function
+
 Public Function ExpiraMinutos() As Long
     Dim v As Long
     v = Val(ConfigLer("ExpiraMinutos", "1440"))
@@ -105,35 +114,106 @@ End Function
 Public Function CriarSessao(ByVal nome As String, ByVal email As String, ByVal documento As String, _
         ByVal perfil As String, ByVal caminhoArquivo As String, ByVal chaveIdempotencia As String, _
         Optional ByVal referencia As String = "") As Object
-    Dim corpo As String, signer As String, owner As String, nomeArquivo As String
-    Dim remNome As String, remEmail As String
-
-    signer = """name"":" & JsonStr(nome) & ",""email"":" & JsonStr(email) & _
-             ",""userExternalId"":" & JsonStr(documento)
-    If Len(documento) = 14 Then
-        signer = signer & ",""cnpj"":" & JsonStr(documento)
-    Else
-        signer = signer & ",""cpf"":" & JsonStr(documento)
-    End If
-
-    remNome = ConfigLer("RemetenteNome")
-    remEmail = ConfigLer("RemetenteEmail")
-    If Len(remEmail) > 0 Then
-        owner = ",""owner"":{""name"":" & JsonStr(remNome) & ",""email"":" & JsonStr(remEmail) & "}"
-    End If
-
-    nomeArquivo = NomeDoArquivo(caminhoArquivo)
+    Dim corpo As String
 
     corpo = "{""purpose"":""DOCUMENT_SIGNATURE""" & _
             ",""policy"":{""profile"":" & JsonStr(perfil) & "}" & _
-            ",""signer"":{" & signer & "}" & owner & _
-            ",""document"":{""content"":""" & ArquivoBase64(caminhoArquivo) & """,""filename"":" & JsonStr(nomeArquivo) & "}" & _
+            ",""signer"":" & JsonSignatario(nome, email, documento) & JsonRemetente() & _
+            "," & JsonDocumento(caminhoArquivo) & _
             ",""locale"":""pt-BR""" & _
             ",""expiresInMinutes"":" & CStr(ExpiraMinutos()) & _
-            ",""metadata"":{""origem"":""signdocsbrasil-vba""" & IIf(Len(referencia) > 0, ",""referencia"":" & JsonStr(referencia), "") & "}" & _
+            "," & JsonMetadados(referencia) & _
             "}"
 
     Set CriarSessao = Chamar("POST", "/v1/signing-sessions", corpo, chaveIdempotencia, True)
+End Function
+
+'------------------------------------------------------------------------------
+' API: envelopes (um documento, de 2 a 100 signatários)
+'
+' Fluxo: CriarEnvelope (sobe o documento uma vez) e depois uma chamada de
+' AdicionarSignatarioEnvelope por signatário. O número de signatários é fixado
+' na criação. Em envelope sequencial, a própria SignDocs segura o convite de
+' cada signatário até o anterior assinar.
+'------------------------------------------------------------------------------
+Public Function CriarEnvelope(ByVal caminhoArquivo As String, ByVal totalSignatarios As Long, _
+        ByVal sequencial As Boolean, ByVal chaveIdempotencia As String, _
+        Optional ByVal referencia As String = "") As Object
+    Dim corpo As String
+    corpo = "{""signingMode"":" & IIf(sequencial, """SEQUENTIAL""", """PARALLEL""") & _
+            ",""totalSigners"":" & CStr(totalSignatarios) & _
+            "," & JsonDocumento(caminhoArquivo) & JsonRemetente() & _
+            ",""locale"":""pt-BR""" & _
+            ",""expiresInMinutes"":" & CStr(ExpiraMinutosEnvelope()) & _
+            "," & JsonMetadados(referencia) & _
+            "}"
+    Set CriarEnvelope = Chamar("POST", "/v1/envelopes", corpo, chaveIdempotencia, True)
+End Function
+
+' ordem = signerIndex (1..N). Em envelope sequencial define quem assina primeiro.
+Public Function AdicionarSignatarioEnvelope(ByVal envelopeId As String, ByVal nome As String, _
+        ByVal email As String, ByVal documento As String, ByVal perfil As String, _
+        ByVal ordem As Long, ByVal chaveIdempotencia As String, _
+        Optional ByVal referencia As String = "") As Object
+    Dim corpo As String
+    corpo = "{""purpose"":""DOCUMENT_SIGNATURE""" & _
+            ",""policy"":{""profile"":" & JsonStr(perfil) & "}" & _
+            ",""signer"":" & JsonSignatario(nome, email, documento) & _
+            ",""signerIndex"":" & CStr(ordem) & _
+            "," & JsonMetadados(referencia) & _
+            "}"
+    Set AdicionarSignatarioEnvelope = Chamar("POST", "/v1/envelopes/" & UrlEncode(envelopeId) & "/sessions", _
+                                             corpo, chaveIdempotencia, True)
+End Function
+
+Public Function ConsultarEnvelope(ByVal envelopeId As String) As Object
+    Set ConsultarEnvelope = Chamar("GET", "/v1/envelopes/" & UrlEncode(envelopeId), "", "", True)
+End Function
+
+' Cancela os signatários pendentes; assinaturas já feitas são preservadas.
+Public Function CancelarEnvelope(ByVal envelopeId As String) As Object
+    Set CancelarEnvelope = Chamar("POST", "/v1/envelopes/" & UrlEncode(envelopeId) & "/cancel", "", "", False)
+End Function
+
+' Gera (ou recupera) o PDF com as assinaturas de todos. Só depois que todos
+' assinaram. Devolve downloadUrl, válida por 1 hora.
+Public Function DocumentoCombinado(ByVal envelopeId As String) As Object
+    Set DocumentoCombinado = Chamar("POST", "/v1/envelopes/" & UrlEncode(envelopeId) & "/combined-stamp", "", "", True)
+End Function
+
+'------------------------------------------------------------------------------
+' Pedaços de JSON compartilhados
+'------------------------------------------------------------------------------
+Private Function JsonSignatario(ByVal nome As String, ByVal email As String, ByVal documento As String) As String
+    Dim s As String
+    s = "{""name"":" & JsonStr(nome) & ",""email"":" & JsonStr(email) & _
+        ",""userExternalId"":" & JsonStr(documento)
+    If Len(documento) = 14 Then
+        s = s & ",""cnpj"":" & JsonStr(documento)
+    Else
+        s = s & ",""cpf"":" & JsonStr(documento)
+    End If
+    JsonSignatario = s & "}"
+End Function
+
+' ",owner:{...}" quando o remetente está configurado; vazio caso contrário.
+' Sem owner a SignDocs não manda convite por e-mail.
+Private Function JsonRemetente() As String
+    Dim remEmail As String
+    remEmail = ConfigLer("RemetenteEmail")
+    If Len(remEmail) > 0 Then
+        JsonRemetente = ",""owner"":{""name"":" & JsonStr(ConfigLer("RemetenteNome")) & ",""email"":" & JsonStr(remEmail) & "}"
+    End If
+End Function
+
+Private Function JsonDocumento(ByVal caminhoArquivo As String) As String
+    JsonDocumento = """document"":{""content"":""" & ArquivoBase64(caminhoArquivo) & _
+                    """,""filename"":" & JsonStr(NomeDoArquivo(caminhoArquivo)) & "}"
+End Function
+
+Private Function JsonMetadados(ByVal referencia As String) As String
+    JsonMetadados = """metadata"":{""origem"":""signdocsbrasil-vba""" & _
+                    IIf(Len(referencia) > 0, ",""referencia"":" & JsonStr(referencia), "") & "}"
 End Function
 
 ' Consulta leve de status: sessionId, transactionId, status, completedAt, evidenceId.
