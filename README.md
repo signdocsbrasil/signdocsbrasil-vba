@@ -59,8 +59,9 @@ Erros da API viram erros do VBA; `SignDocsBrasil.StatusDoErro(Err.Number)` devol
 ## Ambiente de testes (HML)
 
 Em HML os convites são enviados de verdade, mas documentos assinados em HML **não produzem efeitos
-jurídicos** e saem marcados como "AMBIENTE DE TESTES — SEM VALIDADE JURÍDICA". Use só e-mails seus ou
-da sua equipe e documentos de teste, sem dados reais de terceiros. A macro `SignDocsBrasil_Enviar`
+jurídicos** e saem marcados como "AMBIENTE DE TESTES — SEM VALIDADE JURÍDICA". Os Termos de Uso da API
+admitem em HML apenas dados fictícios ou sintéticos: use nomes, CPFs e documentos de teste, e e-mails
+seus ou da sua equipe só para receber os convites. A macro `SignDocsBrasil_Enviar`
 pede confirmação explícita em HML.
 
 ## Decisões de segurança

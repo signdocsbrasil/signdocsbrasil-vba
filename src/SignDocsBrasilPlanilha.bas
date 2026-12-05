@@ -205,7 +205,7 @@ Public Sub SignDocsBrasil_Enviar()
     If SignDocsBrasil.Ambiente() = "HML" Then
         If MsgBox("AMBIENTE DE TESTES (HML) — SEM VALIDADE JURÍDICA" & vbCrLf & vbCrLf & _
                   "Os convites são enviados de verdade, mas documentos assinados em HML não produzem efeitos. " & _
-                  "Use só e-mails seus ou da sua equipe, e documentos de teste, sem dados reais de terceiros." & vbCrLf & vbCrLf & _
+                  "Use só dados fictícios (nomes, CPFs e documentos de teste) e e-mails seus ou da sua equipe para receber os convites." & vbCrLf & vbCrLf & _
                   "Enviar as linhas novas de """ & NOME_ABA & """ em HML?", _
                   vbExclamation + vbOKCancel + vbDefaultButton2, "SignDocs Brasil — TESTES") <> vbOK Then Exit Sub
     ElseIf MsgBox("Enviar para assinatura as linhas novas de """ & NOME_ABA & """ em PRODUÇÃO?", _
